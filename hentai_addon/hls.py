@@ -114,6 +114,86 @@ def rewrite_playlist(text: str, playlist_url: str, request: web.Request, base: s
     return "\n".join(lines) + "\n"
 
 
+async def _variant_playable(session: aiohttp.ClientSession, variant_url: str) -> bool:
+    """True when a variant playlist and its first segment/init fetch OK."""
+    timeout = aiohttp.ClientTimeout(total=6.0)
+    try:
+        async with session.get(
+            variant_url,
+            headers=_upstream_headers(),
+            timeout=timeout,
+            allow_redirects=True,
+        ) as resp:
+            if resp.status >= 400:
+                return False
+            text = await resp.text(errors="replace")
+    except Exception:
+        return False
+    probe = ""
+    init = re.search(r'#EXT-X-MAP:URI="([^"]+)"', text)
+    if init:
+        probe = init.group(1)
+    else:
+        probe = next(
+            (ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")),
+            "",
+        )
+    if not probe:
+        return False
+    try:
+        async with session.get(
+            urljoin(variant_url, probe),
+            headers=_upstream_headers("bytes=0-1023"),
+            timeout=timeout,
+            allow_redirects=True,
+        ) as resp:
+            await resp.read()
+            return resp.status in (200, 206)
+    except Exception:
+        return False
+
+
+async def playable_rewrite(
+    text: str,
+    playlist_url: str,
+    request: web.Request,
+    base: str,
+    session: aiohttp.ClientSession,
+) -> str:
+    """Rewrite a master playlist, dropping variants that cannot play.
+
+    Some CDNs list 720p/1080p variants whose segments currently fail
+    (e.g. HTTP 523), while the 480p variant works; a player that picks the
+    dead variant stalls even though a playable one exists. Each variant is
+    probed once (first init/segment, Range request); dead ones are removed
+    from the rewritten master. If every probe fails, the original master is
+    rewritten unchanged so the player can still try its own fallback.
+    """
+    if "#EXT-X-STREAM-INF" not in text:
+        return rewrite_playlist(text, playlist_url, request, base)
+    lines = text.splitlines()
+    blocks: list[tuple[int, int, str]] = []  # (stream-inf idx, uri idx, abs url)
+    for idx, line in enumerate(lines):
+        if line.strip().startswith("#EXT-X-STREAM-INF") and idx + 1 < len(lines):
+            uri = lines[idx + 1].strip()
+            if uri and not uri.startswith("#"):
+                blocks.append((idx, idx + 1, urljoin(playlist_url, uri)))
+    if not blocks:
+        return rewrite_playlist(text, playlist_url, request, base)
+    results = await asyncio.gather(
+        *(_variant_playable(session, url) for _, _, url in blocks)
+    )
+    if not any(results):
+        return rewrite_playlist(text, playlist_url, request, base)
+    drop: set[int] = set()
+    for (inf_idx, uri_idx, url), ok in zip(blocks, results):
+        if not ok:
+            log.info("dropping unplayable variant %s", url)
+            drop.update({inf_idx, uri_idx})
+    kept = "\n".join(ln for i, ln in enumerate(lines) if i not in drop) + "\n"
+    return rewrite_playlist(kept, playlist_url, request, base)
+
+
 def parse_subtitle_tracks(playlist: str, playlist_url: str) -> list[tuple[str, str, str]]:
     """Return ``(url, language, label)`` for every SUBTITLES rendition."""
     tracks: list[tuple[str, str, str]] = []
@@ -189,6 +269,9 @@ def _upstream_headers(range_header: str | None = None) -> dict[str, str]:
     headers = {
         "User-Agent": config.MEDIA_UA,
         "Referer": config.MEDIA_REFERER,
+        # Required (verified live): some segment CDNs answer 523 Origin
+        # Unreachable unless the Origin header is present.
+        "Origin": config.MEDIA_REFERER.rstrip("/"),
         "Accept": "*/*",
     }
     if range_header:
@@ -296,7 +379,7 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
             body = await upstream.text(errors="replace")
             if upstream.status >= 400:
                 return web.Response(status=upstream.status, text=body)
-            rewritten = rewrite_playlist(body, target, request, base)
+            rewritten = await playable_rewrite(body, target, request, base, session)
             return web.Response(
                 text=rewritten,
                 status=200,
@@ -314,6 +397,34 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
                 headers={"Cache-Control": "no-store"},
             )
 
+        # Some CDNs name variant playlists ".txt" (and segments ".html"), so
+        # extension alone cannot identify playlists: peek at the content and
+        # rewrite anything that is actually an HLS playlist. Otherwise the
+        # segment URIs would leak upstream-host URLs to the player, which
+        # then fails to fetch them directly.
+        peek = b""
+        if upstream.status < 400:
+            peek = await upstream.content.read(1024)
+            if peek.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"WEBVTT"):
+                rest = await upstream.content.read()
+                return web.Response(
+                    body=peek + rest,
+                    status=200,
+                    content_type="text/vtt",
+                    charset="utf-8",
+                    headers={"Cache-Control": "no-store"},
+                )
+            if peek.lstrip().startswith(b"#EXTM3U"):
+                rest = await upstream.content.read()
+                body = (peek + rest).decode("utf-8", "replace")
+                rewritten = await playable_rewrite(body, target, request, base, session)
+                return web.Response(
+                    text=rewritten,
+                    status=200,
+                    content_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store"},
+                )
+
         response = web.StreamResponse(status=upstream.status)
         for header in ("Content-Length", "Content-Range", "Accept-Ranges"):
             value = upstream.headers.get(header)
@@ -323,6 +434,8 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
         response.headers["Content-Type"] = "video/mp4"
         response.headers["Cache-Control"] = "public, max-age=3600"
         await response.prepare(request)
+        if peek:
+            await response.write(peek)
         async for chunk in upstream.content.iter_chunked(64 * 1024):
             await response.write(chunk)
         await response.write_eof()

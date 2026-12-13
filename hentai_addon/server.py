@@ -299,6 +299,7 @@ async def stream_handler(request: web.Request, base: str, stream_type: str, raw_
             "headers": {
                 "User-Agent": "ExoPlayerLib/2.19.1",
                 "Referer": "https://hentaihaven.xxx/",
+                "Origin": "https://hentaihaven.xxx",
             },
             "behaviorHints": {"filename": filename},
         },
