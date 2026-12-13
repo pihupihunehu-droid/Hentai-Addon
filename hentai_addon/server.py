@@ -319,7 +319,9 @@ async def subtitles_handler(
         if resolved is None:
             return []
         content, post_id, chapter_id = resolved
-        playlist = await hls.fetch_text(request.app["session"], content)
+        playlist = await hls.fetch_text(
+            request.app["session"], content, deadline=6.0
+        )
         if not playlist:
             return []
 
@@ -339,8 +341,8 @@ async def subtitles_handler(
         return subtitles
 
     try:
-        # Keep the addon contract (<3s) even when the upstream stalls. An empty
-        # list is valid: Hiotaku simply shows no caption tracks.
+        # Bound the whole lookup by the API deadline even when the upstream
+        # stalls. An empty list is valid: Hiotaku simply shows no captions.
         subtitles = await asyncio.wait_for(collect(), timeout=config.API_DEADLINE - 0.1)
     except asyncio.TimeoutError:
         log.warning("subtitles %s timed out", raw_id)

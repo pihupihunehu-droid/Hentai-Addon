@@ -18,6 +18,12 @@ services:
       # Render injects PORT automatically; do not hard-code it here.
       - key: FORCE_IPV4
         value: "1"
+      # Upstream stalls frequently; give it a generous budget so requests
+      # succeed instead of timing out.
+      - key: API_TIMEOUT
+        value: "15"
+      - key: API_DEADLINE
+        value: "15"
       - key: LOG_LEVEL
         value: INFO
       # The warden JWT is IP-bound and Render egress IPs can change on

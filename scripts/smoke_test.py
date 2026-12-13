@@ -14,7 +14,8 @@ from urllib.parse import quote
 import aiohttp
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080").rstrip("/")
-LIMIT = 3.0
+# Upstream stalls are common; the addon budget is 15s (API_DEADLINE).
+LIMIT = 15.0
 failures: list[str] = []
 
 

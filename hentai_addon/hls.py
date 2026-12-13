@@ -201,7 +201,7 @@ async def _fetch_text_once(session: aiohttp.ClientSession, url: str) -> str:
         async with session.get(
             url,
             headers=_upstream_headers(),
-            timeout=aiohttp.ClientTimeout(total=min(config.MEDIA_TIMEOUT, 10.0)),
+            timeout=aiohttp.ClientTimeout(total=min(config.MEDIA_TIMEOUT, 15.0)),
             allow_redirects=True,
         ) as response:
             if response.status >= 400:
@@ -283,7 +283,7 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
     # longer media timeout because they carry the actual video bytes.
     timeout = config.MEDIA_TIMEOUT
     if lower_path.endswith((".m3u8", ".vtt")):
-        timeout = min(config.MEDIA_TIMEOUT, 10.0)
+        timeout = min(config.MEDIA_TIMEOUT, 15.0)
     try:
         upstream = await session.get(
             target,

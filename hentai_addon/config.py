@@ -42,11 +42,13 @@ PORT = _int("PORT", 8080)
 FORCE_IPV4 = os.getenv("FORCE_IPV4", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
-API_TIMEOUT = _float("API_TIMEOUT", 8.0)
+API_TIMEOUT = _float("API_TIMEOUT", 15.0)
 # Hard per-request budget for upstream JSON calls (first attempt + token
-# refresh + retry). Kept below 2.9s so hosted edge latency (measured ~0.2s
-# on Render) cannot push a response over the 3s contract.
-API_DEADLINE = _float("API_DEADLINE", 2.65)
+# refresh + retry). The upstream stalls/timeouts frequently — especially
+# first-time title generation (2.7-7s+) — so this is deliberately generous:
+# a slow-but-successful response beats a fast 502. Warm titles still answer
+# in well under a second.
+API_DEADLINE = _float("API_DEADLINE", 15.0)
 MEDIA_TIMEOUT = _float("MEDIA_TIMEOUT", 30.0)
 PROXY_TTL = _int("PROXY_TTL", 12 * 60 * 60)
 PROXY_MAX_ENTRIES = _int("PROXY_MAX_ENTRIES", 8192)
