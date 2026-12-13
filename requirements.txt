@@ -1,0 +1,2 @@
+aiohttp>=3.12.15,<4
+hhaven @ git+https://github.com/Haniversity/hhaven.git@5a29e8beaa8bbc240e6170e2aafbffb9ce37ea45

@@ -1,0 +1,29 @@
+# Render Blueprint — creates the H-Hentai web service from this repo.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: h-hentai
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m hentai_addon
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: HOST
+        value: 0.0.0.0
+      # Render injects PORT automatically; do not hard-code it here.
+      - key: FORCE_IPV4
+        value: "1"
+      - key: LOG_LEVEL
+        value: INFO
+      # The warden JWT is IP-bound and Render egress IPs can change on
+      # redeploy; the app auto-refreshes it (401/403) and re-obtains it at
+      # startup, so an ephemeral /tmp location is enough.
+      - key: HHAVEN_TOKEN_FILE
+        value: /tmp/.hh_token
+      # Optional: set PUBLIC_ORIGIN once you know the Render hostname, e.g.
+      # https://h-hentai.onrender.com — otherwise it is derived per request.

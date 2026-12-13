@@ -1,0 +1,19 @@
+services:
+  h-hentai:
+    build: .
+    container_name: h-hentai
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      # Optional: reuse a JWT instead of fetching one on first boot.
+      HHAVEN_TOKEN: ${HHAVEN_TOKEN:-}
+    volumes:
+      - hh_token:/data
+
+volumes:
+  hh_token:
