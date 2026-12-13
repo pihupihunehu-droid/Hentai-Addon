@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, quote_plus, unquote
 from aiohttp import web
 from hhaven import exceptions
 
-from . import hls, manifest, mapping
+from . import config, hls, manifest, mapping
 from .upstream import HavenClient
 
 log = logging.getLogger(__name__)
@@ -98,8 +98,10 @@ async def home_items(client: HavenClient, source: str) -> list[Any]:
     return items if isinstance(items, list) else []
 
 
-async def all_page(client: HavenClient, page: int) -> tuple[list[dict[str, Any]], int]:
-    payload = await client.api(f"hentai/all?p={page}")
+async def all_page(
+    client: HavenClient, page: int, deadline: float = config.API_DEADLINE
+) -> tuple[list[dict[str, Any]], int]:
+    payload = await client.api(f"hentai/all?p={page}", deadline=deadline)
     data = payload.get("data")
     if not isinstance(data, dict):
         return [], 0
@@ -120,14 +122,22 @@ async def all_items(client: HavenClient, skip: int) -> list[dict[str, Any]]:
     fixed-increment clients (skip 0, 20, 40, ...) skip the last title of every
     page. Fetching at most one extra page keeps the window contiguous.
     """
+    loop = asyncio.get_running_loop()
+    end = loop.time() + config.API_DEADLINE
     page = skip // ALL_PAGE_SIZE + 1
     offset = skip % ALL_PAGE_SIZE
-    previews, total_pages = await all_page(client, page)
+    previews, total_pages = await all_page(client, page, deadline=max(0.05, end - loop.time()))
     window = previews[offset:]
 
     while len(window) < PAGE_LIMIT and (not total_pages or page < total_pages):
+        remaining = end - loop.time()
+        if remaining <= 0.05:
+            break
         page += 1
-        more, total_pages = await all_page(client, page)
+        try:
+            more, total_pages = await all_page(client, page, deadline=remaining)
+        except exceptions.HHavenException:
+            break  # keep the partial window instead of failing the catalog
         if not more:
             break
         window.extend(more)
@@ -244,7 +254,14 @@ async def stream_handler(request: web.Request, base: str, stream_type: str, raw_
 
     client: HavenClient = request.app["client"]
     try:
-        resolved = await resolve_episode(client, raw_id)
+        # resolve_episode may make two upstream calls; cap it as a whole so
+        # the stream response also stays inside the latency budget.
+        resolved = await asyncio.wait_for(
+            resolve_episode(client, raw_id), timeout=config.API_DEADLINE
+        )
+    except asyncio.TimeoutError:
+        log.warning("stream %s timed out", raw_id)
+        return json_response({"streams": []})
     except exceptions.HHavenException as exc:
         log.warning("stream %s failed: %s", raw_id, exc)
         return json_response({"streams": []})
@@ -316,7 +333,7 @@ async def subtitles_handler(
     try:
         # Keep the addon contract (<3s) even when the upstream stalls. An empty
         # list is valid: Hiotaku simply shows no caption tracks.
-        subtitles = await asyncio.wait_for(collect(), timeout=2.75)
+        subtitles = await asyncio.wait_for(collect(), timeout=config.API_DEADLINE - 0.1)
     except asyncio.TimeoutError:
         log.warning("subtitles %s timed out", raw_id)
         subtitles = []

@@ -43,6 +43,10 @@ FORCE_IPV4 = os.getenv("FORCE_IPV4", "1").strip().lower() not in {"0", "false", 
 
 
 API_TIMEOUT = _float("API_TIMEOUT", 8.0)
+# Hard per-request budget for upstream JSON calls (first attempt + token
+# refresh + retry). Kept below 2.9s so hosted edge latency (measured ~0.2s
+# on Render) cannot push a response over the 3s contract.
+API_DEADLINE = _float("API_DEADLINE", 2.65)
 MEDIA_TIMEOUT = _float("MEDIA_TIMEOUT", 30.0)
 PROXY_TTL = _int("PROXY_TTL", 12 * 60 * 60)
 PROXY_MAX_ENTRIES = _int("PROXY_MAX_ENTRIES", 8192)

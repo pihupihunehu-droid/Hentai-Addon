@@ -188,7 +188,7 @@ class HavenClient(hhaven.Client):
         return await self._request("GET", path, disable_logging=True)
 
     async def _hedged_get(
-        self, path: str, *, deadline: float = 2.9, stagger: float = 1.0
+        self, path: str, *, deadline: float = config.API_DEADLINE, stagger: float = 1.0
     ) -> Mapping[str, Any]:
         """GET with one staggered duplicate to cut the slow-latency tail.
 
@@ -244,7 +244,7 @@ class HavenClient(hhaven.Client):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def api(
-        self, path: str, *, retry: bool = True, deadline: float = 2.9
+        self, path: str, *, retry: bool = True, deadline: float = config.API_DEADLINE
     ) -> Mapping[str, Any]:
         """GET an upstream path with tail hedging and one token refresh.
 

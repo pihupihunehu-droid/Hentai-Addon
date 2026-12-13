@@ -79,7 +79,8 @@ Copy `.env.example` to `.env` (or export the variables yourself):
 | `HHAVEN_TOKEN` | — | Reuse an existing JWT instead of fetching one |
 | `HHAVEN_TOKEN_FILE` | `./.hh_token` | Token persistence path |
 | `PUBLIC_ORIGIN` | request host | Scheme + host used in proxy/install links |
-| `API_TIMEOUT` | `8` | Per-attempt upstream timeout; the hedged request is capped at 2.9 s |
+| `API_TIMEOUT` | `8` | Per-attempt upstream timeout; the hedged request is capped by `API_DEADLINE` |
+| `API_DEADLINE` | `2.65` | Hard per-request budget (attempt + token refresh + retry), leaving headroom for host/edge latency under 3 s |
 | `MEDIA_TIMEOUT` | `30` | Upstream playlist/media timeout (seconds) |
 | `PROXY_TTL` | `43200` | Opaque proxy token lifetime (seconds) |
 | `LOG_LEVEL` | `INFO` | Python log level |
@@ -98,7 +99,8 @@ has been requested at least once; the addon responds in under 3 s without a resp
 
 `hentai/{id}` is a per-title endpoint: the *first* request for a title that the upstream has
 never served can take 2.7–7 s while upstream generates it, and even previously seen titles
-occasionally stall for 3 s+. The addon hedges the request and holds a hard 2.9 s deadline, so a
+occasionally stall for 3 s+. The addon hedges the request and holds a hard 2.65 s deadline
+(headroom for hosting/edge latency, ~0.2 s measured on Render), so a
 stalled request returns `502` (or an empty catalog/stream/subtitle list) instead of exceeding
 3 s. The same title is usually warm on the next attempt. This is an upstream latency limit, not
 a missing endpoint: a cache would be the only way to guarantee data on every cold request.
