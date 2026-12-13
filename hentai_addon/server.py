@@ -186,6 +186,13 @@ async def catalog_handler(
         log.exception("catalog %s failed", catalog_id)
         metas = []
 
+    # Titles a user is about to open: start upstream generation now, in the
+    # background (payload discarded), so the meta tap afterwards is fast.
+    for preview in metas:
+        parsed = mapping.parse_id(str(preview.get("id") or ""))
+        if parsed is not None:
+            client.schedule_warm(parsed[0])
+
     return json_response({"metas": metas})
 
 
@@ -208,6 +215,7 @@ async def meta_handler(request: web.Request, base: str, meta_type: str, raw_id: 
         if exc.status == 404:
             return detail(404, "not found")
         log.warning("meta %s failed: %s", post_id, exc)
+        client.schedule_warm(post_id)  # finish upstream generation for the retry
         return detail(502, "upstream unavailable")
 
     if post is None:

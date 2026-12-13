@@ -105,6 +105,11 @@ stalled request returns `502` (or an empty catalog/stream/subtitle list) instead
 3 s. The same title is usually warm on the next attempt. This is an upstream latency limit, not
 a missing endpoint: a cache would be the only way to guarantee data on every cold request.
 
+To keep cold titles rare in practice, the addon also *warms* titles it has just listed: after a
+catalog response (and at startup for the newest titles) it completes the upstream generation for
+those titles in the background and discards the payload. Nothing is cached or served from the
+warm-up — every user-facing request still fetches live upstream within the deadline above.
+
 > The warden token is bound to the requesting IP. `H-Hentai` therefore obtains and uses the
 > token over IPv4 by default (`FORCE_IPV4=1`); on this machine an AAAA lookup alone took ~5 s,
 > while IPv4 calls stay around 0.3–0.9 s. If you run on an IPv6-only host, set

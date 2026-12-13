@@ -66,6 +66,9 @@ class HavenClient(hhaven.Client):
         self._api_timeout = aiohttp.ClientTimeout(total=api_timeout)
         self._token_file = str(token_file or config.TOKEN_FILE)
         self._token_lock = asyncio.Lock()
+        self._warming: set[str] = set()
+        self._warm_tasks: set[asyncio.Task[None]] = set()
+        self._warm_sem = asyncio.Semaphore(3)
         if token:
             self.token = token
         self._built = True
@@ -281,6 +284,45 @@ class HavenClient(hhaven.Client):
             return await self._hedged_get(path, deadline=remaining)
 
     # --------------------------------------------------------------- upkeep
+    def schedule_warm(self, post_id: str) -> None:
+        """Warm upstream generation for a title in the background.
+
+        ``hentai/{id}`` is generated upstream on first sight (2.7-7s); a
+        user-facing request holds the 3s contract by failing fast, and the
+        upstream finishes/caches the title afterwards. This helper holds a
+        background request open until upstream answers so the *next* user
+        request is fast. The payload is discarded — nothing is cached or
+        served from here, and user requests always fetch live. The set only
+        de-duplicates in-flight warm-ups.
+        """
+        pid = str(post_id)
+        if pid in self._warming:
+            return
+        self._warming.add(pid)
+        task = asyncio.create_task(self._warm(pid))
+        self._warm_tasks.add(task)
+        task.add_done_callback(self._warm_tasks.discard)
+
+    async def _warm(self, post_id: str) -> None:
+        try:
+            async with self._warm_sem:
+                await self.ensure_token()
+                try:
+                    await self._request("GET", f"hentai/{post_id}", disable_logging=True)
+                except exceptions.HHavenException as exc:
+                    if exc.status in (401, 403, 502):
+                        await self.ensure_token(force=True)
+                        await self._request(
+                            "GET", f"hentai/{post_id}", disable_logging=True
+                        )
+                    else:
+                        raise
+                log.debug("warmed upstream title %s", post_id)
+        except Exception:
+            log.debug("upstream warm-up for %s failed", post_id, exc_info=True)
+        finally:
+            self._warming.discard(post_id)
+
     async def refresh_loop(self, stop: asyncio.Event) -> None:
         """Refresh the JWT in the background before it expires."""
         while not stop.is_set():

@@ -48,7 +48,14 @@ async def run() -> None:
     # Only the JWT is cached; API responses never are.
     try:
         await asyncio.wait_for(client.ensure_token(), timeout=30)
-        await asyncio.wait_for(client.api("hentai/home"), timeout=20)
+        home = await asyncio.wait_for(client.api("hentai/home"), timeout=20)
+        data = home.get("data") if isinstance(home, dict) else None
+        if isinstance(data, dict):
+            # Start upstream generation for the newest titles in the
+            # background (payloads discarded) so first opens are fast.
+            for item in (data.get("last") or [])[:10]:
+                if isinstance(item, dict) and item.get("post_ID") is not None:
+                    client.schedule_warm(str(item["post_ID"]))
     except Exception:
         log.exception("initial token warm-up failed; requests will retry on demand")
 
