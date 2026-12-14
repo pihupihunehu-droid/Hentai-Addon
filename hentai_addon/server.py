@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 from aiohttp import web
 from hhaven import exceptions
@@ -292,18 +292,26 @@ async def stream_handler(request: web.Request, base: str, stream_type: str, raw_
             "url": proxied,
             "behaviorHints": {"filename": filename},
         },
-        {
-            "name": "H-Hentai Direct",
-            "description": "HLS · direct",
-            "url": content,
-            "headers": {
-                "User-Agent": "ExoPlayerLib/2.19.1",
-                "Referer": "https://hentaihaven.xxx/",
-                "Origin": "https://hentaihaven.xxx",
-            },
-            "behaviorHints": {"filename": filename},
-        },
     ]
+
+    # Direct mode only when segments can be fetched by a player without our
+    # proxy. Lengs-hosted streams use cross-domain segment CDNs that require
+    # an Origin header the player will not forward, so direct breaks (403/523).
+    host = (urlparse(content).hostname or "").lower()
+    if "lengs" not in host:
+        streams.append(
+            {
+                "name": "H-Hentai Direct",
+                "description": "HLS · direct",
+                "url": content,
+                "headers": {
+                    "User-Agent": "ExoPlayerLib/2.19.1",
+                    "Referer": "https://hentaihaven.xxx/",
+                    "Origin": "https://hentaihaven.xxx",
+                },
+                "behaviorHints": {"filename": filename},
+            }
+        )
     return json_response({"streams": streams})
 
 

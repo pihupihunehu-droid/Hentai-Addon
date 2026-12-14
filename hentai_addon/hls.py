@@ -116,7 +116,7 @@ def rewrite_playlist(text: str, playlist_url: str, request: web.Request, base: s
 
 async def _variant_playable(session: aiohttp.ClientSession, variant_url: str) -> bool:
     """True when a variant playlist and its first segment/init fetch OK."""
-    timeout = aiohttp.ClientTimeout(total=6.0)
+    timeout = aiohttp.ClientTimeout(total=2.5)
     try:
         async with session.get(
             variant_url,
@@ -166,8 +166,9 @@ async def playable_rewrite(
     (e.g. HTTP 523), while the 480p variant works; a player that picks the
     dead variant stalls even though a playable one exists. Each variant is
     probed once (first init/segment, Range request); dead ones are removed
-    from the rewritten master. If every probe fails, the original master is
-    rewritten unchanged so the player can still try its own fallback.
+    from the rewritten master. If probes are inconclusive or every probe
+    fails, the original master is rewritten unchanged so the player can
+    still try its own fallback.
     """
     if "#EXT-X-STREAM-INF" not in text:
         return rewrite_playlist(text, playlist_url, request, base)
@@ -178,18 +179,40 @@ async def playable_rewrite(
             uri = lines[idx + 1].strip()
             if uri and not uri.startswith("#"):
                 blocks.append((idx, idx + 1, urljoin(playlist_url, uri)))
-    if not blocks:
+    # Nothing to choose between, or probing would cost more than it saves.
+    if len(blocks) < 2:
         return rewrite_playlist(text, playlist_url, request, base)
-    results = await asyncio.gather(
-        *(_variant_playable(session, url) for _, _, url in blocks)
-    )
-    if not any(results):
+
+    host = (urlparse(playlist_url).hostname or "").lower()
+    # Octopus variants are stable; probing them only adds latency.
+    if host.endswith("octopusmanifest.org"):
+        return rewrite_playlist(text, playlist_url, request, base)
+
+    async def _probe(url: str) -> bool | None:
+        try:
+            return await _variant_playable(session, url)
+        except Exception:
+            return None
+
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(_probe(url) for _, _, url in blocks)),
+            timeout=4.0,
+        )
+    except Exception:
+        return rewrite_playlist(text, playlist_url, request, base)
+
+    # Only drop variants we positively confirmed dead. Unknown (None) means
+    # the probe itself was slow/broken and should not hide a working variant.
+    if not any(result is True for result in results):
         return rewrite_playlist(text, playlist_url, request, base)
     drop: set[int] = set()
     for (inf_idx, uri_idx, url), ok in zip(blocks, results):
-        if not ok:
+        if ok is False:
             log.info("dropping unplayable variant %s", url)
             drop.update({inf_idx, uri_idx})
+    if not drop:
+        return rewrite_playlist(text, playlist_url, request, base)
     kept = "\n".join(ln for i, ln in enumerate(lines) if i not in drop) + "\n"
     return rewrite_playlist(kept, playlist_url, request, base)
 
@@ -365,7 +388,7 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
     # does not hold a player for the full media timeout. Segments keep the
     # longer media timeout because they carry the actual video bytes.
     timeout = config.MEDIA_TIMEOUT
-    if lower_path.endswith((".m3u8", ".vtt")):
+    if lower_path.endswith((".m3u8", ".vtt", ".txt")):
         timeout = min(config.MEDIA_TIMEOUT, 15.0)
     try:
         upstream = await session.get(
@@ -430,9 +453,15 @@ async def proxy_response(request: web.Request, base: str, token: str) -> web.Str
             value = upstream.headers.get(header)
             if value:
                 response.headers[header] = value
-        # fMP4 segments are served upstream as image/jpeg; players need video.
-        response.headers["Content-Type"] = "video/mp4"
-        response.headers["Cache-Control"] = "public, max-age=3600"
+        if upstream.status in (200, 206):
+            # fMP4 segments are served upstream as image/jpeg; players need video.
+            response.headers["Content-Type"] = "video/mp4"
+            response.headers["Cache-Control"] = "public, max-age=3600"
+        else:
+            content_type = upstream.headers.get("Content-Type")
+            if content_type:
+                response.headers["Content-Type"] = content_type
+            response.headers["Cache-Control"] = "no-store"
         await response.prepare(request)
         if peek:
             await response.write(peek)
